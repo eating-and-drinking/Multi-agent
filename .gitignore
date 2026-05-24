@@ -33,7 +33,6 @@ backend/*.sqlite
 
 # ===== Frontend runtime data =====
 frontend/server.log
-docs/
 # ===== Editor / OS =====
 .DS_Store
 Thumbs.db
