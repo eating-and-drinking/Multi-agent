@@ -1,119 +1,157 @@
-# Youle / 有了
+# 通用多智能体框架 (General Multi-Agent Framework)
 
-「有了」AI Agent 多智能体系统。聚焦**内容 + 营销**场景。
+一个**通用、可插拔的多智能体系统**：把"角色定义、记忆、消息总线、推理决策"四块解耦，
+任何业务（内容、研究、运维、代码、办公等）都可以通过组合 Persona + Goal + Tool
+跑起来。
 
-## 产品形态
+## 设计参考
+
+核心算法与记忆机制直接参考 sibling 项目：
+
+| 模块 | 参考来源 | 对应实现 |
+|---|---|---|
+| Agent 抽象 | `AgentCpp::Persona` / `AgentRust::AgentRunner` | `app/core/agent/` |
+| 记忆引擎 | `AgentCpp::MemoryEngine` (Bank/Unit/Link/MentalModel + RRF Fusion + Reranker) | `app/core/memory/engine.py` |
+| BM25 + 向量 + RRF | `AgentCpp::Fusion::reciprocalRankFusion` / `AgentRust::recall.rs` | `app/core/memory/{bm25,embedder,fusion}.py` |
+| 巩固 (Consolidation) | `AgentRust::consolidate.rs` (LLM 决策 + 确定性聚类回退) | `MemoryEngine.consolidate()` |
+| 消息总线 | `AgentCpp::ChannelBus` (单调 id + ring buffer) | `app/core/bus/channel.py` |
+| PlanGraph + Reflector | `AgentCpp::PlannerEngine` / `AgentCpp::Reflector` | `app/core/reason/{plan,planner,reflector}.py` |
+| MetaController | `AgentCpp::MetaController` (Expected Free Energy 启发式近似) | `app/core/reason/meta_controller.py` |
+| SelfBelief | `AgentCpp::SelfBelief` (Beta(α,β) 共轭后验) | `app/core/reason/self_belief.py` |
+
+## 架构总览
 
 ```
-┌────────────────────────────────────────────────────────┐
-│  不变层 (multi-agent system)                           │
-│                                                        │
-│   ┌────────────────────────┐                          │
-│   │  主编排 (Conductor)     │  ← 核心竞争力           │
-│   │  · 意图理解             │                          │
-│   │  · 意图澄清             │                          │
-│   │  · skill 检索 + 调度    │                          │
-│   └────────────┬───────────┘                          │
-│                │                                       │
-│       ┌────────┼────────┬────────┬────────┐           │
-│       ▼        ▼        ▼        ▼        ▼           │
-│     T 文字   I 图    V 视频   D 文档                    │
-│     语言    生成/    含音频   PDF/Excel                 │
-│     推理    改图     合成     PPT                       │
-└────────────────────────────────────────────────────────┘
-                  ↑                ↑
-                  │                │
-                  prompt           skill
-                  (按行业)         (workflow 市场)
+┌─────────────────────────────────────────────────────────────────────────┐
+│  应用层 (业务定制 — 可换)                                                │
+│   · LangGraph 节点 (graph/)   · FastAPI 路由 (api/)   · CLI / Notebook  │
+└──────────────────────────┬──────────────────────────────────────────────┘
+                           │
+┌──────────────────────────▼──────────────────────────────────────────────┐
+│  app/core/  通用多智能体框架 (不变层)                                    │
+│                                                                          │
+│   agent/      Persona · Goal · Tool · BaseAgent · GeneralAgent (ReAct)   │
+│   reason/     PlanGraph · Planner · Reflector · MetaController · Belief  │
+│   memory/     Working · Engine (BM25 + Embedding + RRF + Rerank +        │
+│               FactExtractor + EntityResolver + Consolidate)              │
+│   bus/        ChannelBus (pub/sub) · Dispatcher · Blackboard             │
+│   integrations/   anthropic_llm 等 vendor 适配 (可换)                    │
+└──────────────────────────┬──────────────────────────────────────────────┘
+                           │
+                       Persona 注册表 (内置 6 个 + YAML 自定义)
+                       Tool 注册表 (按 bundle 分组)
+                       MemoryEngine 实例 (SQLite or in-memory)
+                       ChannelBus 单例 (进程内消息总线)
 ```
-
-详细架构契约见 [docs/v1-architecture.md](docs/v1-architecture.md)。
 
 ## 仓库结构
 
 ```
-youle_mas/
-├── backend/         FastAPI + LangGraph 多智能体后端（端口 8001）
+.
+├── backend/                              FastAPI + 通用多智能体后端 (端口 8001)
 │   ├── app/
-│   │   ├── conductor/        主编排（intent/clarify/retrieve/dispatch）
-│   │   ├── capabilities/     4 能力 agent: text / image / video / doc
-│   │   ├── skills/           Skill 注册表 + builtin runner
-│   │   ├── api/routes.py     SSE 端点 (/v1/conduct, /v1/skills + V0 兼容)
-│   │   └── observability/    本地 SQLite trace store
-│   ├── skills/               Skill YAML 定义（注册表扫描这里）
-│   └── vertical_prompts/     按行业的 prompt 增量
-├── frontend/        Next.js 16 前端 UI（端口 3000）
-│   ├── app/
-│   │   ├── page.tsx          ← V1 主编排工作台（默认入口）
-│   │   ├── v1/page.tsx       ← V1 别名（同样的工作台 + V1 PREVIEW 标识）
-│   │   ├── legacy/page.tsx   ← V0 9 头像 demo（保留参考）
-│   │   ├── skills/page.tsx   ← Skill 市场（拉真后端注册表）
-│   │   ├── artifacts/        ← 真后端产出库
+│   │   ├── core/                         通用多智能体框架 (0 业务耦合)
+│   │   │   ├── agent/                    Persona / Goal / Tool / BaseAgent / GeneralAgent
+│   │   │   ├── memory/                   types · working · storage · bm25 · embedder
+│   │   │   │                             · fusion · extractors · engine
+│   │   │   ├── bus/                      channel · dispatcher · blackboard
+│   │   │   ├── reason/                   plan · planner · reflector · meta_controller · self_belief
+│   │   │   └── integrations/             anthropic_llm (vendor 适配可换)
+│   │   ├── agents/
+│   │   │   └── generic_role.py           通用框架的 role chat 入口 (stream_role_reply_v2)
+│   │   ├── capabilities/
+│   │   │   ├── routing.py                dispatch_to_capability
+│   │   │   └── generic.py                persona-aware capability runner ("T:writer" / "core:operator")
+│   │   ├── conductor/                    主编排 (intent / clarify / retrieve / dispatch)
+│   │   ├── skills/                       Skill 注册表 + YAML 加载
+│   │   ├── api/routes.py                 SSE 端点
 │   │   └── ...
-│   ├── components/
-│   │   ├── v1-workbench.tsx  ← V1 工作台主组件
-│   │   ├── group-chat.tsx    ← V0 9 角色群聊（legacy 用）
-│   │   └── employee-chat.tsx ← V0 单聊（legacy 用）
-│   └── lib/api.ts            ← V1 + V0 客户端
-└── docs/                     架构 / 产品文档
+│   ├── scripts/
+│   │   ├── demo_multi_agent.py           通用框架最小可运行 demo
+│   │   └── smoke_test.py
+│   └── skills/                           内置 skill YAML 定义
+└── frontend/                             Next.js 16 前端 (端口 3000, 可选)
 ```
 
 | 子项目 | 技术栈 | 默认端口 | 启动方式 |
 |---|---|---|---|
-| `backend/` | Python 3.12 · FastAPI · LangGraph 1.x · uv | **8001** | `cd backend && uv sync --extra dev && uv run uvicorn app.main:app --port 8001` |
-| `frontend/` | Node 20+ · Next.js 16 · pnpm · TailwindCSS | **3000** | `cd frontend && pnpm install && pnpm dev` |
+| `backend/` | Python 3.10+ · FastAPI · LangGraph · uv (可选) | **8001** | `cd backend && uv sync --extra dev && uv run uvicorn app.main:app --port 8001` |
+| `frontend/` | Node 20+ · Next.js 16 · pnpm | **3000** | `cd frontend && pnpm install && pnpm dev` |
 
-## 前后端如何关联
+## 30 秒上手
 
-`frontend/.env.local` 把 `NEXT_PUBLIC_AGENT_SERVER_URL` 指向 `http://localhost:8001`,前端 `lib/api.ts` 据此把请求发到 backend:
+```python
+from app.core import (
+    AgentConfig, GeneralAgent, Persona, Goal,
+    MemoryEngine, ChannelBus, WorkingMemory,
+    MetaController, PlannerEngine, Reflector,
+)
 
-| 前端 | 后端端点 | 用途 |
-|---|---|---|
-| `streamV1Conduct()` | `POST /v1/conduct` (SSE) | **V1 主编排**:意图 → 澄清 → 选 skill → 派工 → 交付 |
-| `listV1Skills()` | `GET /v1/skills` | Skill 注册表(/skills 页面 + 工作台空态) |
-| `streamChat()` / `streamTeamChat()` | `POST /chat` / `/chat/team` (SSE) | V0 单聊 / 群聊(legacy 用) |
-| `listAllArtifacts()` 等 | `/artifacts*` | 跨 V0/V1 产出库 |
+# 1. 选一个 Persona (内置: general / writer / analyst / researcher / coder / operator)
+persona = Persona.from_registry("writer")
 
-Backend 的 CORS 已放通本地任意端口。详细字段对齐见 `backend/app/api/routes.py` 与 `frontend/lib/api.ts` 顶部注释。
+# 2. 起一个 Agent (Memory + Bus + Reason 全套)
+agent = GeneralAgent(
+    config=AgentConfig(agent_id="w-1", max_steps=6, reflect_every=3),
+    persona=persona,
+    memory=MemoryEngine.local("./data/mem.db"),
+    working_memory=WorkingMemory(),
+    bus=ChannelBus.instance(),
+    planner=PlannerEngine(persona=persona),
+    reflector=Reflector(),
+    meta_controller=MetaController(max_steps=6),
+    # llm_step=make_anthropic_step(api_key=..., model=...)  # 可选, 无 LLM 自动 fallback
+)
 
-## 快速开始
+# 3. 给一个 Goal 跑
+import asyncio
+outcome = asyncio.run(agent.run(Goal(
+    objective="给一款敏感肌面膜起 3 个小红书标题",
+).with_criterion("≤22 字 / 含数字 / 含情绪钩子")))
 
-```bash
-# 终端 1 ── 后端
-cd backend
-cp .env.example .env          # 不填 key 默认走 DEMO_MODE 占位
-uv sync --extra dev
-uv run uvicorn app.main:app --port 8001
-
-# 终端 2 ── 前端
-cd frontend
-pnpm install
-pnpm dev                      # 浏览器打开 http://localhost:3000
+print(outcome.final_message, outcome.turns, outcome.stop_reason.value)
 ```
 
-打开浏览器后:
-- **`/`** = V1 主编排工作台。直接在输入框告诉它"做一份 8 月复盘 PPT" / "给面膜写小红书标题",主编排自动选 skill + 派工。
-- **`/skills`** = 看后端注册的所有 skill(declarative DAG 或 runner-based)。
-- **`/artifacts`** = 真实产出物历史。
-- **`/legacy`** = V0 9 角色群聊 demo,保留作为视觉参考。
+## 跑通用 demo
 
-切真实模型:`backend/.env` 设 `DEMO_MODE=false` + 填 `ANTHROPIC_API_KEY` / `DEEPSEEK_API_KEY` / `SILICONFLOW_API_KEY` / `MINIMAX_API_KEY`。无 key 时全部走模板 fallback,链路不崩。
+```bash
+cd backend
+python scripts/demo_multi_agent.py
+```
 
-## V0 → V1 演进
+会演示 4 件事：
 
-| 维度 | V0(在 `/legacy` 保留) | V1(默认 `/`) |
-|---|---|---|
-| Agent 切分 | 9 角色(chief / analyst / writer / ...) | 4 能力(T / I / V / D) |
-| 派工 | chief 关键词匹配 | 主编排 LLM 意图理解 + skill 召回 |
-| 反诈视频 | 写死 LangGraph 5 节点 | 一个 skill `anti_scam_video.yaml`,主编排按意图召唤 |
-| 添加新能力 | 改 dispatcher 代码 | 写一份 skill YAML 即可 |
-| Prompt 配置 | 硬编码 | `vertical_prompts/{行业}.yaml` 叠加 |
+1. **Persona 注册** — 内置 6 个 + 自定义 2 个
+2. **Memory pipeline** — retain (含事实抽取 + 实体链接) → recall (BM25 + 向量 RRF 融合 + 启发式重排) → consolidate (相似 Observation 聚类成 Experience)
+3. **多 Agent 协作** — analyst-1 + writer-1 通过 Dispatcher 拓扑序执行, ChannelBus 跨 agent 通信, Blackboard 共享黑板
+4. **Reason 决策** — PlannerEngine 拆 plan / Reflector 自动反思 / MetaController 三种场景 (act / reflect / abort) / SelfBelief 维度更新
 
-V0 不会被立刻删除,等 V1 实测稳定再考虑归档到 `legacy-v0` 分支。
+完全离线运行, 不依赖 ANTHROPIC_API_KEY (走 GeneralAgent 内置启发式 fallback)。
 
-## 文档
+## 自定义 Persona
 
-- [`docs/v1-architecture.md`](docs/v1-architecture.md) — V1 架构契约(主编排 + 4 能力 + skill 市场)
-- [`docs/developer-prompt-v4.md`](docs/developer-prompt-v4.md) — V0 时期的开发提示词(v4 final)
-- [`docs/product-feature-list-v5.md`](docs/product-feature-list-v5.md) — 产品功能清单 v5
-- [`docs/master-prompt.md`](docs/master-prompt.md) — 母版 prompt(生成提示词)
+```yaml
+# backend/personas/copywriter.yaml  (启动时 PersonaRegistry.load_from_dir 扫描)
+id: copywriter
+display_name: 资深文案
+mission: 你是一个 10 年经验的资深品牌文案, 擅长把功能价值翻译成情感故事.
+style: 输出含 1 个钩子标题 + 3 段正文 (每段 ≤ 80 字) + 1 个 CTA.
+toolsets: [text, image_prompt]
+temperature: 0.7
+extras:
+  plan_by_default: false
+```
+
+## Capability key 约定
+
+任意 capability key 由"能力域 + persona"组成：
+
+```
+"T:writer"          通用 Agent + writer persona
+"T:analyst"         通用 Agent + analyst persona
+"core:operator"     通用 Agent + operator persona
+"research:researcher"
+```
+
+只要在 skill YAML 里写 `agent: "T:writer"`, 主编排会自动用通用框架跑这一步,
+无需为新角色单写 capability 文件。
